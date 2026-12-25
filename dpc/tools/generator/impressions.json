@@ -1,0 +1,67 @@
+{
+  "seed": 29,
+  "start": "2026-12-01T10:00:00+00:00",
+  "minutes": 120,
+  "rate_per_minute": 60,
+  "window_minutes": 10,
+  "id_field": "event_id",
+  "time_field": "event_time",
+  "fields": {
+    "campaign_id": {
+      "kind": "choice",
+      "values": [
+        "c-dpc",
+        "c-demo",
+        "c-bob"
+      ],
+      "weights": [
+        5,
+        3,
+        2
+      ]
+    },
+    "kind": {
+      "kind": "choice",
+      "values": [
+        "impression",
+        "click"
+      ],
+      "weights": [
+        92,
+        8
+      ]
+    }
+  },
+  "scenarios": {
+    "normal": {},
+    "late": {
+      "late_share": 0.2,
+      "late_minutes": [
+        1,
+        15
+      ]
+    },
+    "duplicates": {
+      "duplicate_share": 0.05
+    },
+    "boundary": {
+      "boundary": true
+    },
+    "sdk": {
+      "late_share": 0.2,
+      "late_minutes": [
+        1,
+        15
+      ],
+      "duplicate_share": 0.05,
+      "boundary": true
+    }
+  },
+  "tick": {
+    "after_minutes": 45,
+    "fields": {
+      "campaign_id": "tick",
+      "kind": "tick"
+    }
+  }
+}

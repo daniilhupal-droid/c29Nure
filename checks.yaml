@@ -1,0 +1,124 @@
+# Settings of the teacher's check for the joint project C29 (both parts).
+web:
+  openapi: web/openapi.yaml
+  base: http://localhost:8080
+  items:
+    - О1.5   # список кампаній із курсором
+    - О1.6   # /health, X-Request-ID, журнал JSON
+    - О2.3   # повтор після втраченої відповіді (after_commit_before_response)
+    - О2.4   # повторні спроби в клієнті
+    - О3.3   # CORS лише для CLIENT_ORIGIN
+    - О3.4   # вхід і вихід у клієнті
+    - О4.4   # відмови publisher_before_send, after_external_before_commit
+    - О4.5   # клієнт опитує операцію з Retry-After
+    - О5.3   # стрічка сповіщень і відновлення
+    - О5.4   # клієнт сповіщень
+    - О6.2   # сумісність версій (web/compat/client-v1.json)
+    - О6.4   # поступове оновлення під навантаженням
+    - Д2.4   # умовна зміна з If-Match
+    - Д2.5   # повторне скасування
+    - Д5.5   # контрольні сигнали WebSocket
+  role_names: {user: user, staff: staff}
+  # update, cancel and staff-action work on campaigns, the main operation creates charges:
+  # concrete demo campaigns of migrations/099_demo_data.sql (owner alice, the first user)
+  roles:
+    update: {method: PATCH, path: /v1/campaigns/c-draft}
+    cancel: {method: POST, path: /v1/campaigns/c-cancel/cancel}
+    staff-action: {method: POST, path: /v1/campaigns/c-pause/pause}
+  instances:
+    app-a: "http://localhost:8001"
+    app-b: "http://localhost:8002"
+  gateways:
+    - "ws://localhost:8091"
+    - "ws://localhost:8092"
+  services:
+    nginx: nginx
+    app-a: app-a
+    app-b: app-b
+    postgres: postgres
+    publisher: publisher
+    worker: worker
+    gateway-a: gateway-a
+    gateway-b: gateway-b
+  log_fields: {time: time, instance: instance, route: route, status: status, duration: duration_ms}
+  simulator_down: "/admin/unavailable?seconds={seconds}"
+  heartbeat_s: 20
+
+dpc:
+  openapi: dpc/openapi.yaml
+  base: http://localhost:8000
+  items:
+    - О1.5   # час етапів і метрики
+    - Д1.4   # завершення роботи з повною чергою
+    - О2.2   # дослідження точності
+    - Д2.5   # паралельна гістограма
+    - Д2.6   # скасування розрахунку
+    - О3.2   # обмеження незавершених задач Ray
+    - Д3.3   # ідемпотентність API
+    - О4.1   # дані для дослідження продуктивності
+    - О4.4   # план виконання й перекіс
+    - О4.5   # втрата виконавця Spark
+    - О5.1   # сценарії джерела й дублікати
+    - О5.3   # вплив допустимого запізнення
+    - О6.3   # старий власник після паузи
+  services:
+    api: api
+    spark-worker-1: spark-worker-1
+    stream: stream
+    coordinator-a: coordinator-a
+    coordinator-b: coordinator-b
+  load_s: 10
+  resource: {path: /v1/campaign-budget/c-dpc, ok_field: invariant_ok}
+  metrics: [queue_length, in_flight, rejected]
+  compute:
+    tolerance: 1.0e-6
+    bench_n: 100000000
+    modes: {param: mode, values: [none, lock, local]}
+    async_body: {async: true}
+  histogram: {field: histogram}
+  reports:
+    wait_field: job.state
+    field: rows
+    keys: [campaign_id, site]
+    tolerance: 1.0e-9
+  panel:
+    field: windows
+    keys: [campaign_id, window_start]
+    ignore_fields: [batch_id, written_at]
+  coordinators: {coordinator-a: coordinator-a, coordinator-b: coordinator-b}
+  lease_ttl_s: 5
+  history: {check: /v1/history/check, ok_field: ok}
+
+# End-to-end scenario of the joint card: a site click (Web) and a partner click (DPC) are charged
+# from the SAME budget; the same click_id cannot be charged by both parts.
+scenario:
+  - name: web-charge
+    part: web
+    user: alice
+    method: POST
+    path: /v1/charges
+    body: {click_id: "joint-{uuid}", campaign_id: c-dpc}
+    idempotent: true
+    status: 201
+    save: click
+  - name: dpc-click
+    part: dpc
+    method: POST
+    path: /v1/clicks
+    body: {click_id: "joint-dpc-{uuid}", campaign_id: c-dpc, cost_minor: 10}
+    idempotent: true
+    status: 202
+    save: request
+  - name: dpc-result
+    part: dpc
+    method: GET
+    path: "/v1/clicks/{request}"
+    status: 200
+    expect: {state: done}
+    wait: 30
+  - name: shared-budget
+    part: dpc
+    method: GET
+    path: /v1/campaign-budget/c-dpc
+    status: 200
+    expect: {invariant_ok: true}

@@ -1,0 +1,154 @@
+# Part DPC (course «Технології розподілених систем»), included by ../compose.yaml.
+# PostgreSQL, migrations and Kafka are shared and live in ../compose.yaml.
+# ../data is a folder of the project root (history Parquet, reports, stream checkpoint).
+
+x-api: &api
+  build:
+    context: ..
+    dockerfile: dpc/api/Dockerfile
+  image: c29-dpc-api:${APP_TAG:-dev}
+  environment: &api-env
+    DATABASE_URL: postgresql://app:app@postgres:5432/app
+    API_TOKEN: ${API_TOKEN:-dev-token}
+    API_URL: http://api:8000
+    CLIENT_ORIGIN: ${DPC_CLIENT_ORIGIN:-http://localhost:8083}
+    RAY_ADDRESS: ray://ray-head:10001
+    RUNNER_URL: http://spark-runner:8000
+    KAFKA_BOOTSTRAP: kafka:9092
+    ETCD_URL: http://etcd:2379
+    DATA_DIR: /data
+    QUEUE_CAPACITY: ${QUEUE_CAPACITY:-50}
+    WORKERS: ${WORKERS:-4}
+    RESOURCE_MODE: ${RESOURCE_MODE:-locked}
+    EXECUTION: ${EXECUTION:-ray}
+    IN_FLIGHT_LIMIT: ${IN_FLIGHT_LIMIT:-8}
+    FENCING: ${FENCING:-on}
+    FAULTS: "on"
+  volumes:
+    - ../data:/data
+    - ./tools:/tools:ro
+    - faults:/faults
+  restart: unless-stopped
+
+x-spark: &spark
+  build:
+    context: .
+    dockerfile: spark/Dockerfile
+  image: c29-dpc-spark:${APP_TAG:-dev}
+  environment:
+    SPARK_CONF_DIR: /opt/spark-conf
+    DATABASE_URL: postgresql://app:app@postgres:5432/app
+    KAFKA_BOOTSTRAP: kafka:9092
+    EVENTS_TOPIC: impressions
+    SPARK_AQE: ${SPARK_AQE:-on}
+    REPORT_SALT: ${REPORT_SALT:-0}
+    WATERMARK_MINUTES: ${WATERMARK_MINUTES:-20}
+    MAX_OFFSETS_PER_TRIGGER: ${MAX_OFFSETS_PER_TRIGGER:-}
+  volumes:
+    - ../data:/data
+    - ./spark/jobs:/jobs:ro
+    - ./configs/spark/spark-defaults.conf:/opt/spark-conf/spark-defaults.conf:ro
+  restart: unless-stopped
+
+x-spark-worker: &spark-worker
+  <<: *spark
+  command: ["spark-class", "org.apache.spark.deploy.worker.Worker", "spark://spark-master:7077",
+            "--cores", "1", "--memory", "1g"]
+  depends_on:
+    - spark-master
+
+x-coordinator: &coordinator
+  build: ./coordinator
+  image: c29-dpc-coordinator:${APP_TAG:-dev}
+  environment: &coordinator-env
+    ETCD_URL: http://etcd:2379
+    API_URL: http://api:8000
+    API_TOKEN: ${API_TOKEN:-dev-token}
+    LEASE_TTL_S: ${LEASE_TTL_S:-5}
+  depends_on:
+    - etcd
+    - api
+  restart: unless-stopped
+
+services:
+  api:
+    <<: *api
+    command: ["python", "-m", "app.serve"]
+    environment:
+      <<: *api-env
+      INSTANCE: api
+    ports:
+      - "${API_PORT:-8000}:8000"
+    cap_add:
+      - SYS_PTRACE    # py-spy for the profiling of ЛР2 (O2.3)
+    stop_grace_period: 120s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      ray-head:
+        condition: service_started
+
+  ray-head:
+    <<: *api
+    command: ["ray", "start", "--head", "--port=6379", "--ray-client-server-port=10001",
+              "--dashboard-host=0.0.0.0", "--num-cpus=1", "--block"]
+    environment:
+      <<: *api-env
+      INSTANCE: ray-head
+    ports:
+      - "${RAY_DASHBOARD_PORT:-8265}:8265"
+    shm_size: 1g
+  ray-worker:
+    <<: *api
+    command: ["ray", "start", "--address=ray-head:6379", "--num-cpus=2", "--block"]
+    environment:
+      <<: *api-env
+      INSTANCE: ray-worker
+    shm_size: 1g
+    depends_on:
+      - ray-head
+
+  spark-master:
+    <<: *spark
+    command: ["spark-class", "org.apache.spark.deploy.master.Master", "--host", "spark-master"]
+    ports:
+      - "${SPARK_MASTER_UI_PORT:-8280}:8080"
+  spark-worker-1: *spark-worker
+  spark-worker-2: *spark-worker
+  spark-runner:
+    <<: *spark
+    command: ["python", "/runner/runner.py"]
+    ports:
+      - "${SPARK_JOB_UI_PORT:-4040}:4040"
+    depends_on:
+      - spark-master
+  stream:
+    <<: *spark
+    command: ["sh", "-c", "mkdir -p /data/spark-events && exec spark-submit --master spark://spark-master:7077
+              --conf spark.ui.port=4041 --conf spark.cores.max=1 --conf spark.executor.memory=1g /jobs/stream.py"]
+    ports:
+      - "${SPARK_STREAM_UI_PORT:-4041}:4041"
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      migrate:
+        condition: service_completed_successfully
+      spark-master:
+        condition: service_started
+
+  etcd:
+    image: quay.io/coreos/etcd:v3.7.2
+    command: ["etcd", "--name=etcd", "--listen-client-urls=http://0.0.0.0:2379",
+              "--advertise-client-urls=http://etcd:2379", "--data-dir=/etcd-data"]
+    ports:
+      - "${ETCD_PORT:-2379}:2379"
+  coordinator-a:
+    <<: *coordinator
+    environment:
+      <<: *coordinator-env
+      INSTANCE: coordinator-a
+  coordinator-b:
+    <<: *coordinator
+    environment:
+      <<: *coordinator-env
+      INSTANCE: coordinator-b

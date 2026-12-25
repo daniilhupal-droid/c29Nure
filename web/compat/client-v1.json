@@ -1,0 +1,72 @@
+{
+  "client_version": "1.0",
+  "description": "Запити клієнта версії 1 (до ЛР6, без денного ліміту) для check --replay (О6.2)",
+  "steps": [
+    {
+      "name": "list",
+      "method": "GET",
+      "path": "/v1/campaigns?limit=5",
+      "status": 200,
+      "fields": [
+        "items",
+        "next_cursor"
+      ]
+    },
+    {
+      "name": "create",
+      "method": "POST",
+      "path": "/v1/campaigns",
+      "body": {
+        "title": "Клієнт v1",
+        "budget_minor": 5000,
+        "cpc_minor": 50
+      },
+      "status": 201,
+      "save": "campaign",
+      "fields": [
+        "id",
+        "status",
+        "budget_minor",
+        "spent_minor",
+        "version"
+      ]
+    },
+    {
+      "name": "read",
+      "method": "GET",
+      "path": "/v1/campaigns/{campaign}",
+      "status": 200,
+      "fields": [
+        "id",
+        "title",
+        "budget_minor",
+        "spent_minor",
+        "cpc_minor",
+        "status"
+      ]
+    },
+    {
+      "name": "change-price",
+      "method": "PATCH",
+      "path": "/v1/campaigns/{campaign}",
+      "body": {
+        "cpc_minor": 60
+      },
+      "if_match_from": "read",
+      "status": 200,
+      "fields": [
+        "cpc_minor",
+        "version"
+      ]
+    },
+    {
+      "name": "cancel",
+      "method": "POST",
+      "path": "/v1/campaigns/{campaign}/cancel",
+      "status": 200,
+      "fields": [
+        "status"
+      ]
+    }
+  ]
+}

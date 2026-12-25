@@ -1,0 +1,22 @@
+[project]
+name = "c29-web-server"
+version = "2.0.0"
+description = "C29 «Рекламні кампанії», part Web: API, WebSocket gateways, outbox publisher, event worker"
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi>=0.149.0",
+    "uvicorn[standard]>=0.54.0",
+    "psycopg[binary,pool]>=3.3.6",
+    "aiokafka>=0.14.0",
+    "httpx>=0.28.1",
+]
+
+[dependency-groups]
+dev = ["ruff>=0.17.1", "datamodel-code-generator>=0.40"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 120
+target-version = "py314"

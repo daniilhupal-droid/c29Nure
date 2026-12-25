@@ -1,0 +1,188 @@
+# Події частини Web проєкту C29 (AsyncAPI 3.0, Д4.2) в конверті CloudEvents 1.0 (Д4.1).
+# Перевірка: npx @asyncapi/cli validate web/asyncapi.yaml
+asyncapi: 3.0.0
+info:
+  title: C29 Рекламні кампанії — події Web
+  version: 1.0.0
+  description: |
+    Події пише в таблицю outbox та сама транзакція, що змінює стан; надсилає їх лише процес
+    publisher. Ключ повідомлення — ідентифікатор кампанії (domain-events) або користувача
+    (notifications), тож події однієї сутності читаються по порядку. Повторна публікація зберігає `id`.
+defaultContentType: application/cloudevents+json
+
+servers:
+  local:
+    host: localhost:9094
+    protocol: kafka
+    description: Kafka з compose.yaml (усередині мережі Compose — kafka:9092)
+
+channels:
+  domainEvents:
+    address: domain-events
+    description: Зафіксовані зміни предметного стану
+    messages:
+      publicationRequested:
+        $ref: "#/components/messages/PublicationRequested"
+      campaignPublished:
+        $ref: "#/components/messages/CampaignPublished"
+      clickCharged:
+        $ref: "#/components/messages/ClickCharged"
+      budgetExhausted:
+        $ref: "#/components/messages/BudgetExhausted"
+  notifications:
+    address: notifications
+    description: Сповіщення користувачам і сигнал виходу. Кожен шлюз читає всі повідомлення власною групою
+    messages:
+      notification:
+        $ref: "#/components/messages/Notification"
+      sessionClosed:
+        $ref: "#/components/messages/SessionClosed"
+
+operations:
+  publishDomainEvents:
+    action: send
+    channel:
+      $ref: "#/channels/domainEvents"
+    summary: publisher надсилає події з outbox (FOR UPDATE SKIP LOCKED, позначка після підтвердження брокера)
+  handlePublications:
+    action: receive
+    channel:
+      $ref: "#/channels/domainEvents"
+    messages:
+      - $ref: "#/channels/domainEvents/messages/publicationRequested"
+    summary: worker (група worker) викликає рекламну мережу з ключем = id операції й фіксує результат
+  publishNotifications:
+    action: send
+    channel:
+      $ref: "#/channels/notifications"
+  deliverNotifications:
+    action: receive
+    channel:
+      $ref: "#/channels/notifications"
+    summary: gateway-a і gateway-b (групи gateway-a, gateway-b) надсилають сповіщення своїм з'єднанням WebSocket
+
+components:
+  messages:
+    PublicationRequested:
+      name: ua.nure.c29.campaign.publication.requested
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/CloudEvent"
+          - type: object
+            properties:
+              data:
+                type: object
+                required: [campaign_id, operation_id, title, version]
+                properties:
+                  campaign_id: {type: string}
+                  operation_id: {type: string, description: Ключ ідемпотентності для рекламної мережі}
+                  title: {type: string}
+                  version: {type: integer}
+    CampaignPublished:
+      name: ua.nure.c29.campaign.published
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/CloudEvent"
+          - type: object
+            properties:
+              data:
+                type: object
+                required: [campaign_id, publication_id]
+                properties:
+                  campaign_id: {type: string}
+                  publication_id: {type: string}
+                  activated: {type: boolean}
+    ClickCharged:
+      name: ua.nure.c29.click.charged
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/CloudEvent"
+          - type: object
+            properties:
+              data:
+                $ref: "#/components/schemas/Spend"
+      examples:
+        - payload:
+            specversion: "1.0"
+            id: 7b1d3c2e-0f4a-4f7e-9a51-3e0c1d2b4a6f
+            source: /c29/web
+            type: ua.nure.c29.click.charged
+            subject: c-demo
+            time: "2026-12-21T20:47:34.382Z"
+            datacontenttype: application/json
+            data: {campaign_id: c-demo, click_id: clk-1, amount_minor: 50, spent_minor: 50, budget_minor: 100000}
+    BudgetExhausted:
+      name: ua.nure.c29.budget.exhausted
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/CloudEvent"
+          - type: object
+            properties:
+              data:
+                $ref: "#/components/schemas/Spend"
+    Notification:
+      name: ua.nure.c29.notification
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/CloudEvent"
+          - type: object
+            properties:
+              data:
+                type: object
+                required: [user_id, position, kind, payload, created_at]
+                properties:
+                  user_id: {type: string}
+                  position: {type: integer, description: Позиція у стрічці користувача (О5.3)}
+                  kind:
+                    type: string
+                    enum: [spend.updated, budget.exhausted, campaign.published, campaign.rejected, campaign.paused]
+                  payload: {type: object}
+                  created_at: {type: string, format: date-time}
+    SessionClosed:
+      name: ua.nure.c29.session.closed
+      payload:
+        allOf:
+          - $ref: "#/components/schemas/CloudEvent"
+          - type: object
+            properties:
+              data:
+                type: object
+                required: [user_id, session_id]
+                properties:
+                  user_id: {type: string}
+                  session_id: {type: string, description: Шлюзи закривають з'єднання цієї сесії з кодом 1008}
+
+  schemas:
+    Spend:
+      type: object
+      required: [campaign_id, click_id, amount_minor, spent_minor, budget_minor]
+      properties:
+        campaign_id: {type: string}
+        click_id: {type: string}
+        amount_minor: {type: integer}
+        spent_minor: {type: integer}
+        budget_minor: {type: integer}
+    CloudEvent:
+      type: object
+      required: [specversion, id, source, type, time, data]
+      properties:
+        specversion:
+          const: "1.0"
+        id:
+          type: string
+          description: Стабільний ідентифікатор події; повтор публікації зберігає його
+        source:
+          type: string
+          const: /c29/web
+        type:
+          type: string
+        subject:
+          type: string
+          description: Ідентифікатор сутності (він же ключ повідомлення Kafka)
+        time:
+          type: string
+          format: date-time
+        datacontenttype:
+          const: application/json
+        data:
+          type: object

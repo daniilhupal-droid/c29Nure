@@ -1,0 +1,27 @@
+[project]
+name = "c29-dpc-api"
+version = "1.0.0"
+description = "C29 «Рекламні кампанії», part DPC: queue of partner clicks, Ray tasks, computations, analytics"
+requires-python = ">=3.14"
+dependencies = [
+    "fastapi>=0.149.0",
+    "uvicorn[standard]>=0.54.0",
+    "psycopg[binary,pool]>=3.3.6",
+    "httpx>=0.28.1",
+    "aiokafka>=0.14.0",
+    "numpy>=2.3",
+    "pyarrow>=26",
+    # the same Ray version runs in api (the client), ray-head and ray-worker: one image, one lock
+    "ray[default]==2.59.0",
+    "py-spy>=0.4.2",
+]
+
+[dependency-groups]
+dev = ["ruff>=0.17.1"]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 120
+target-version = "py314"

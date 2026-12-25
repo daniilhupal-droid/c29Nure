@@ -1,0 +1,89 @@
+{
+  "seed": 29,
+  "reference": {
+    "name": "sites",
+    "rows": 200,
+    "key": "site",
+    "key_prefix": "s",
+    "key_width": 4,
+    "hot_key": "s-news",
+    "columns": {
+      "site_name": {
+        "kind": "format",
+        "template": "Site {n}"
+      },
+      "category": {
+        "kind": "choice",
+        "values": [
+          "news",
+          "sport",
+          "tech",
+          "auto",
+          "travel",
+          "food"
+        ]
+      }
+    }
+  },
+  "facts": {
+    "name": "history",
+    "rows": 200000,
+    "columns": {
+      "click_id": {
+        "kind": "seq",
+        "prefix": "h",
+        "width": 9
+      },
+      "campaign_id": {
+        "kind": "choice",
+        "values": [
+          "c-001",
+          "c-002",
+          "c-003",
+          "c-004",
+          "c-005",
+          "c-006",
+          "c-007",
+          "c-008",
+          "c-009",
+          "c-010",
+          "c-011",
+          "c-012",
+          "c-013",
+          "c-014",
+          "c-015",
+          "c-016",
+          "c-017",
+          "c-018",
+          "c-019",
+          "c-020"
+        ]
+      },
+      "site": {
+        "kind": "ref",
+        "table": "sites",
+        "hot_share": 0.4
+      },
+      "ts": {
+        "kind": "timestamp",
+        "from": "2026-11-01T00:00:00+00:00",
+        "seconds": 2592000
+      },
+      "kind": {
+        "kind": "choice",
+        "values": [
+          "impression",
+          "click"
+        ],
+        "weights": [
+          95,
+          5
+        ]
+      },
+      "cost_minor": {
+        "kind": "custom",
+        "function": "cost_minor"
+      }
+    }
+  }
+}

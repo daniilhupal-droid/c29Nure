@@ -1,0 +1,867 @@
+# Контракт частини DPC проєкту C29 «Рекламні кампанії» (OpenAPI 3.1), сервіс api.
+# Моделі генеруються з цього файлу в shared/c29_shared/dpc_models.py (tools/gen-contracts.sh).
+openapi: 3.1.0
+info:
+  title: C29 Рекламні кампанії — DPC
+  version: 1.0.0
+  description: |
+    Кліки партнерської мережі приймаються в обмежену чергу й списуються з того самого бюджету
+    кампанії, що й кліки сайту (частина Web). Аналітика: розрахунок кліків з урахуванням втоми
+    аудиторії, звіт Spark, потокова панель показів і кліків, регулятор темпу витрат.
+    Маршрути `/v1` потребують `Authorization: Bearer <API_TOKEN>`.
+    Помилки — Problem Details (RFC 9457). Час подій — UTC, ISO 8601 з `Z`, точність — мс.
+servers:
+  - url: http://localhost:8000
+security:
+  - apiToken: []
+
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Перевірка працездатності процесу, без бази. Швидка навіть під повною чергою
+      security: []
+      responses:
+        "200":
+          description: Процес відповідає
+  /metrics:
+    get:
+      operationId: getMetrics
+      summary: Черга, обробка, відмови й перцентилі очікування, обробки й доставки
+      security: []
+      responses:
+        "200":
+          description: Метрики
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Metrics"
+  /metrics/prom:
+    get:
+      operationId: getMetricsPrometheus
+      summary: Ті самі метрики у форматі Prometheus
+      security: []
+      responses:
+        "200":
+          description: Метрики
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /v1/clicks:
+    post:
+      operationId: submitClick
+      summary: Прийняти клік партнерської мережі в обмежену чергу (202). Повна черга — 429
+      x-course: receiver
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ClickCreate"
+            examples:
+              normal:
+                value: {click_id: "pc-{uuid}", campaign_id: c-dpc, cost_minor: 10}
+              race:
+                summary: Окремі тестові дані для досліду без синхронізації (O1.4)
+                value: {click_id: "tc-{uuid}", campaign_id: test-race, cost_minor: 10}
+      responses:
+        "202":
+          description: Прийнято в чергу
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClickRequest"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Unprocessable"
+        "429":
+          $ref: "#/components/responses/TooManyRequests"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/clicks/{id}:
+    get:
+      operationId: getClick
+      summary: Стан прийнятого кліку
+      x-course: request-state
+      parameters:
+        - $ref: "#/components/parameters/Id"
+      responses:
+        "200":
+          description: Стан
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClickRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /v1/campaign-budget/{id}:
+    get:
+      operationId: getCampaignBudget
+      summary: Бюджет кампанії. Інваріант — spent дорівнює сумі списань і не більший за бюджет
+      x-course: resource-state
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          example: c-dpc
+      responses:
+        "200":
+          description: Стан ресурсу
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CampaignBudget"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /internal/effects:
+    post:
+      operationId: applyEffect
+      summary: Приймач результатів задач Ray (O3.1, O3.3). Повтор того самого click_id повертає збережене рішення
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EffectRequest"
+      responses:
+        "200":
+          description: Рішення (нове або збережене)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EffectDecision"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/compute:
+    post:
+      operationId: startCompute
+      summary: Кліки кампанії з урахуванням втоми аудиторії — інтеграл c(t)=A·e^(−kt) на [a; b]
+      description: |
+        Без `async` відповідь чекає завершення й повертає 200 з результатом.
+        З `async: true` — 202 і `Location`, стан читається GET, скасування — DELETE.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ComputeRequest"
+            examples:
+              normal:
+                value: {a: 0, b: 12, n: 2000000, workers: 4, method: midpoint, mode: local}
+              async:
+                value: {a: 0, b: 12, n: 200000000, workers: 4, method: simpson, mode: local, async: true}
+      responses:
+        "200":
+          description: Розрахунок виконано
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComputeJob"
+        "202":
+          description: Розрахунок прийнято (async)
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComputeJob"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/Unprocessable"
+  /v1/compute/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      operationId: getCompute
+      summary: Стан і результат розрахунку
+      responses:
+        "200":
+          description: Стан
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComputeJob"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: cancelCompute
+      summary: Скасування розрахунку (активних частин — 0 протягом 1 с)
+      responses:
+        "202":
+          description: Скасування прийнято
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ComputeJob"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /v1/histogram:
+    get:
+      operationId: getHistogram
+      summary: Паралельна гістограма вартості кліку за діапазонами (Д2.5)
+      parameters:
+        - name: workers
+          in: query
+          schema:
+            type: integer
+            enum: [1, 2, 4]
+            default: 4
+        - name: n
+          in: query
+          schema:
+            type: integer
+            minimum: 1000
+            maximum: 50000000
+            default: 2000000
+      responses:
+        "200":
+          description: Гістограма
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Histogram"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/reports/main/refresh:
+    post:
+      operationId: refreshReport
+      summary: Запустити звіт Spark «CTR і витрати за кампанією та сайтом»
+      responses:
+        "202":
+          description: Звіт запущено
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ReportJob"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  /v1/reports/main:
+    get:
+      operationId: getReport
+      summary: Стан останнього запуску й опублікований звіт
+      responses:
+        "200":
+          description: Звіт
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Report"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/reports/main/reference:
+    get:
+      operationId: getReportReference
+      summary: Незалежний еталон звіту без Spark (pyarrow), на тих самих даних
+      responses:
+        "200":
+          description: Еталон
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Report"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/panel:
+    get:
+      operationId: getPanel
+      summary: Фіналізовані 10-хвилинні вікна потокової задачі (покази й кліки за кампанією)
+      responses:
+        "200":
+          description: Вікна
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Panel"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/panel/batch:
+    get:
+      operationId: getPanelBatch
+      summary: Ті самі вікна, пакетний розрахунок за всіма подіями топіка impressions
+      responses:
+        "200":
+          description: Вікна
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Panel"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/coordinator:
+    get:
+      operationId: getCoordinator
+      summary: Власник ролі «регулятор темпу витрат» і покоління (create_revision ключа в etcd)
+      responses:
+        "200":
+          description: Власник
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Coordinator"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/history:
+    get:
+      operationId: getHistory
+      summary: Історія записів темпу показів (прийнятих і відхилених) і зареєстровані покоління
+      responses:
+        "200":
+          description: Історія
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/History"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/history/check:
+    get:
+      operationId: checkHistory
+      summary: Перевірка — після реєстрації нового покоління немає прийнятих записів старого
+      responses:
+        "200":
+          description: Результат
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HistoryCheck"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /internal/pace/generations:
+    post:
+      operationId: registerGeneration
+      summary: Новий власник ролі реєструє своє покоління на ресурсі
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/GenerationRegistration"
+      responses:
+        "200":
+          description: Зареєстровано
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GenerationRegistration"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /internal/pace:
+    post:
+      operationId: adjustPace
+      summary: Зміна темпу показів кампанії регулятором; ресурс перевіряє покоління в тій самій транзакції
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PaceWrite"
+      responses:
+        "200":
+          description: Запис прийнято
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Pace"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "409":
+          $ref: "#/components/responses/Conflict"
+
+components:
+  securitySchemes:
+    apiToken:
+      type: http
+      scheme: bearer
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: Д3.3 — повтор із тим самим ключем і тілом повертає той самий запит, інше тіло — 409
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+  schemas:
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+    Metrics:
+      type: object
+      properties:
+        queue_length:
+          type: integer
+        queue_capacity:
+          type: integer
+        in_flight:
+          type: integer
+          description: Кліки в обробці зараз
+        rejected:
+          type: integer
+          description: Відмови 429 через повну чергу
+        latency_ms:
+          type: object
+        stages_ms:
+          type: object
+          description: p50/p95/p99 очікування в черзі, обробки й доставки результату
+    ClickCreate:
+      type: object
+      required: [click_id, campaign_id, cost_minor]
+      properties:
+        click_id:
+          type: string
+          minLength: 1
+          maxLength: 100
+        campaign_id:
+          type: string
+          minLength: 1
+          maxLength: 100
+        cost_minor:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+    ClickState:
+      type: string
+      enum: [queued, processing, done, rejected, failed]
+    ClickRequest:
+      type: object
+      required: [id, click_id, campaign_id, cost_minor, state]
+      properties:
+        id:
+          type: string
+        click_id:
+          type: string
+        campaign_id:
+          type: string
+        cost_minor:
+          type: integer
+        state:
+          $ref: "#/components/schemas/ClickState"
+        reason:
+          type: [string, "null"]
+        accepted_at:
+          type: string
+          format: date-time
+        finished_at:
+          type: [string, "null"]
+          format: date-time
+    CampaignBudget:
+      type: object
+      required: [campaign_id, budget_minor, spent_minor, charged_minor, charges, invariant_ok]
+      properties:
+        campaign_id:
+          type: string
+        budget_minor:
+          type: integer
+        spent_minor:
+          type: integer
+        charged_minor:
+          type: integer
+          description: Сума всіх списань (кліки Web і DPC)
+        charges:
+          type: integer
+        invariant_ok:
+          type: boolean
+          description: spent_minor == charged_minor і spent_minor <= budget_minor
+    EffectRequest:
+      type: object
+      required: [click_id, campaign_id, cost_minor, fraud]
+      properties:
+        click_id:
+          type: string
+        campaign_id:
+          type: string
+        cost_minor:
+          type: integer
+        fraud:
+          type: boolean
+          description: Результат перевірки на шахрайство (повільний виклик виконавця)
+    EffectDecision:
+      type: object
+      required: [click_id, decision]
+      properties:
+        click_id:
+          type: string
+        decision:
+          type: string
+          enum: [charged, rejected]
+        reason:
+          type: [string, "null"]
+        repeated:
+          type: boolean
+          description: true — рішення вже було збережене раніше, повторної зміни немає
+    ComputeRequest:
+      type: object
+      required: [a, b, n, workers]
+      properties:
+        a:
+          type: number
+          minimum: 0
+        b:
+          type: number
+          exclusiveMinimum: 0
+        n:
+          type: integer
+          minimum: 1
+          maximum: 1000000000
+          description: Кількість частин поділу проміжку (навантаження)
+        workers:
+          type: integer
+          enum: [1, 2, 4]
+        method:
+          type: string
+          enum: [midpoint, trapezoid, simpson]
+          default: midpoint
+        mode:
+          type: string
+          enum: [none, lock, local]
+          default: local
+          description: "Спільна сума: none — без синхронізації, lock — під замком, local — локальні суми"
+        order:
+          type: string
+          enum: [forward, pairwise]
+          default: forward
+          description: Порядок сумування всередині частини
+        A:
+          type: number
+          exclusiveMinimum: 0
+          default: 1000
+          description: Початкова інтенсивність, кліків/год
+        k:
+          type: number
+          exclusiveMinimum: 0
+          default: 0.3
+          description: Коефіцієнт втоми аудиторії, 1/год
+        async:
+          type: boolean
+          default: false
+    ComputeResult:
+      type: object
+      required: [value, reference, error, wall_s, workers]
+      properties:
+        value:
+          type: number
+        reference:
+          type: number
+        error:
+          type: number
+          description: Відносна похибка |value − reference| / |reference|
+        wall_s:
+          type: number
+        pool_start_s:
+          type: number
+        workers:
+          type: integer
+        n:
+          type: integer
+        method:
+          type: string
+        mode:
+          type: string
+    ComputeJob:
+      type: object
+      required: [id, state]
+      properties:
+        id:
+          type: string
+        state:
+          type: string
+          enum: [running, done, cancelled, failed]
+        active_parts:
+          type: integer
+        result:
+          anyOf:
+            - $ref: "#/components/schemas/ComputeResult"
+            - type: "null"
+    HistogramBin:
+      type: object
+      required: [from_minor, to_minor, count]
+      properties:
+        from_minor:
+          type: integer
+        to_minor:
+          type: integer
+        count:
+          type: integer
+    Histogram:
+      type: object
+      required: [histogram, total, workers]
+      properties:
+        histogram:
+          type: array
+          items:
+            $ref: "#/components/schemas/HistogramBin"
+        total:
+          type: integer
+        workers:
+          type: integer
+        wall_s:
+          type: number
+    ReportJob:
+      type: object
+      required: [state]
+      properties:
+        run:
+          type: [string, "null"]
+        state:
+          type: string
+          enum: [none, running, done, failed]
+        seconds:
+          type: [number, "null"]
+    ReportRow:
+      type: object
+      required: [campaign_id, site, impressions, clicks, spend_minor, ctr]
+      properties:
+        campaign_id:
+          type: string
+        site:
+          type: string
+        site_name:
+          type: string
+        category:
+          type: string
+        impressions:
+          type: integer
+        clicks:
+          type: integer
+        spend_minor:
+          type: integer
+        ctr:
+          type: number
+          description: clicks / impressions (0, якщо показів немає)
+    Report:
+      type: object
+      required: [rows]
+      properties:
+        job:
+          $ref: "#/components/schemas/ReportJob"
+        published_run:
+          type: [string, "null"]
+        rows:
+          type: array
+          items:
+            $ref: "#/components/schemas/ReportRow"
+    PanelWindow:
+      type: object
+      required: [campaign_id, window_start, window_end, impressions, clicks]
+      properties:
+        campaign_id:
+          type: string
+        window_start:
+          type: string
+          format: date-time
+        window_end:
+          type: string
+          format: date-time
+        impressions:
+          type: integer
+        clicks:
+          type: integer
+        batch_id:
+          type: integer
+        written_at:
+          type: string
+          format: date-time
+    Panel:
+      type: object
+      required: [windows]
+      properties:
+        windows:
+          type: array
+          items:
+            $ref: "#/components/schemas/PanelWindow"
+        events:
+          type: integer
+    Coordinator:
+      type: object
+      properties:
+        owner:
+          type: [string, "null"]
+        generation:
+          type: [integer, "null"]
+        registered_generation:
+          type: [integer, "null"]
+        lease_ttl_s:
+          type: [integer, "null"]
+    GenerationRegistration:
+      type: object
+      required: [owner, generation]
+      properties:
+        owner:
+          type: string
+        generation:
+          type: integer
+    PaceWrite:
+      type: object
+      required: [campaign_id, delta, owner, generation]
+      properties:
+        campaign_id:
+          type: string
+        delta:
+          type: integer
+          description: Зміна темпу показів, показів/год
+        owner:
+          type: string
+        generation:
+          type: integer
+    Pace:
+      type: object
+      required: [campaign_id, impressions_per_hour, generation]
+      properties:
+        campaign_id:
+          type: string
+        impressions_per_hour:
+          type: integer
+        generation:
+          type: integer
+    HistoryRow:
+      type: object
+      properties:
+        id:
+          type: integer
+        campaign_id:
+          type: string
+        impressions_per_hour:
+          type: integer
+        owner:
+          type: string
+        generation:
+          type: integer
+        accepted:
+          type: boolean
+        reason:
+          type: [string, "null"]
+        at:
+          type: string
+          format: date-time
+    History:
+      type: object
+      required: [writes, generations]
+      properties:
+        writes:
+          type: array
+          items:
+            $ref: "#/components/schemas/HistoryRow"
+        generations:
+          type: array
+          items:
+            $ref: "#/components/schemas/GenerationRegistration"
+    HistoryCheck:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+        accepted:
+          type: integer
+        rejected:
+          type: integer
+        stale_accepted:
+          type: integer
+          description: Прийняті записи покоління, старішого за зареєстроване на момент запису
+  responses:
+    BadRequest:
+      description: Некоректний запит
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Unauthorized:
+      description: Потрібен токен API
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    NotFound:
+      description: Не знайдено
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Conflict:
+      description: Конфлікт зі станом (інше тіло з тим самим ключем, застаріле покоління, звіт уже рахується)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Unprocessable:
+      description: Неправильні дані
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    TooManyRequests:
+      description: Черга заповнена
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Unavailable:
+      description: Сервіс завершує роботу або залежність недоступна
+      headers:
+        Retry-After:
+          schema:
+            type: integer
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"

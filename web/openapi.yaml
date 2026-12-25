@@ -1,0 +1,846 @@
+# Контракт частини Web проєкту C29 «Рекламні кампанії» (OpenAPI 3.1).
+# Моделі запитів і відповідей генеруються з цього файлу в shared/c29_shared/web_models.py
+# (tools/gen-contracts.sh); сервер і перевірка викладача читають саме його.
+openapi: 3.1.0
+info:
+  title: C29 Рекламні кампанії — Web
+  version: 2.0.0
+  description: |
+    Рекламодавець веде кампанії з бюджетом, сайт списує вартість кліку з бюджету.
+    Помилки — Problem Details (RFC 9457, `application/problem+json`).
+    Ідентифікатори — рядки. Гроші — ціле число копійок (`*_minor`) і валюта. Час — RFC 3339 із зоною.
+    Вхід — непрозорий токен у заголовку `Authorization: Bearer <token>`.
+servers:
+  - url: http://localhost:8080
+security:
+  - bearerAuth: []
+
+tags:
+  - name: service
+  - name: auth
+  - name: campaigns
+    description: Кампанії рекламодавця
+  - name: charges
+    description: Списання вартості кліку (головна операція)
+  - name: operations
+  - name: notifications
+
+paths:
+  /health:
+    get:
+      tags: [service]
+      operationId: getHealth
+      summary: Перевірка живучості процесу, без звернення до бази
+      security: []
+      responses:
+        "200":
+          description: Процес відповідає
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /ready:
+    get:
+      tags: [service]
+      operationId: getReady
+      summary: Готовність приймати запити (база доступна, процес не завершується)
+      security: []
+      responses:
+        "200":
+          description: Готовий
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+
+  /v1/auth/login:
+    post:
+      tags: [auth]
+      operationId: login
+      summary: Вхід за логіном і паролем, видає непрозорий токен сесії
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/LoginRequest"
+            examples:
+              user:
+                value: {login: alice, password: alice-pass}
+              staff:
+                value: {login: moderator, password: moderator-pass}
+      responses:
+        "200":
+          description: Вхід виконано
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LoginResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/Unprocessable"
+  /v1/auth/logout:
+    post:
+      tags: [auth]
+      operationId: logout
+      summary: Вихід — сесія видаляється, її з'єднання WebSocket закриваються з кодом 1008
+      responses:
+        "204":
+          description: Вихід виконано
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/me:
+    get:
+      tags: [auth]
+      operationId: getMe
+      summary: Поточна особа й роль
+      responses:
+        "200":
+          description: Поточний користувач
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Me"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /v1/campaigns:
+    get:
+      tags: [campaigns]
+      operationId: listCampaigns
+      summary: Мої кампанії від найновіших (модератор бачить усі)
+      x-course: list
+      parameters:
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Сторінка списку
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CampaignPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/Unprocessable"
+    post:
+      tags: [campaigns]
+      operationId: createCampaign
+      summary: Створити кампанію (стан draft)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CampaignCreate"
+            examples:
+              normal:
+                value: {title: Новорічна акція, budget_minor: 50000, cpc_minor: 50}
+      responses:
+        "201":
+          description: Створено
+          headers:
+            Location:
+              schema:
+                type: string
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Campaign"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          $ref: "#/components/responses/Unprocessable"
+  /v1/campaigns/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [campaigns]
+      operationId: getCampaign
+      summary: Одна кампанія (чужа — 404). ETag — версія
+      responses:
+        "200":
+          description: Кампанія
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Campaign"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      tags: [campaigns]
+      operationId: updateCampaign
+      summary: Змінити назву, ціну кліку або денний ліміт (If-Match). Поля власника, стану, версії, бюджету — 422
+      x-course: update
+      parameters:
+        - $ref: "#/components/parameters/IfMatch"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CampaignUpdate"
+            examples:
+              normal:
+                summary: Дозволена зміна
+                value: {title: Зимовий розпродаж (оновлено)}
+              forbidden:
+                summary: Спроба змінити стан — 422
+                value: {status: active}
+      responses:
+        "200":
+          description: Змінено
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Campaign"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+        "422":
+          $ref: "#/components/responses/Unprocessable"
+        "428":
+          $ref: "#/components/responses/PreconditionRequired"
+  /v1/campaigns/{id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [campaigns]
+      operationId: cancelCampaign
+      summary: Скасувати чернетку. Повтор повертає той самий стан і нічого не змінює
+      x-course: cancel
+      responses:
+        "200":
+          description: Поточний стан після скасування
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Campaign"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /v1/campaigns/{id}/pause:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [campaigns]
+      operationId: pauseCampaign
+      summary: Призупинити активну кампанію (лише модератор, роль staff)
+      x-course: staff-action
+      responses:
+        "200":
+          description: Поточний стан
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Campaign"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /v1/campaigns/{id}/publications:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    post:
+      tags: [campaigns]
+      operationId: publishCampaign
+      summary: Опублікувати чернетку в рекламній мережі (зовнішня система, довга операція)
+      x-course: long-operation
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+            examples:
+              normal:
+                value: {}
+      responses:
+        "202":
+          description: Операцію прийнято
+          headers:
+            Location:
+              schema:
+                type: string
+              description: "/v1/operations/{op}"
+            Retry-After:
+              $ref: "#/components/headers/RetryAfter"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Unprocessable"
+
+  /v1/charges:
+    post:
+      tags: [charges]
+      operationId: chargeClick
+      summary: Списати вартість кліку з бюджету кампанії (лише активна кампанія, кожен click_id — один раз)
+      description: |
+        В одній транзакції: запис кліку з унікальним click_id і умовне збільшення витрат
+        `spent_minor + cpc_minor <= budget_minor` (і денного ліміту, якщо його задано).
+        Клік, що перевищив би бюджет, відхиляється повністю — 409.
+      x-course: main
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChargeCreate"
+            examples:
+              normal:
+                summary: Клік в активній кампанії з великим бюджетом
+                value: {click_id: "clk-{uuid}", campaign_id: c-demo}
+              scarce:
+                summary: Бюджет на 5 кліків — для досліду гонки
+                value: {click_id: "clk-{uuid}", campaign_id: c-scarce}
+                x-capacity: 5
+              missing:
+                summary: Такої кампанії немає — 404
+                value: {click_id: "clk-{uuid}", campaign_id: no-such-campaign}
+      responses:
+        "201":
+          description: Клік списано
+          headers:
+            Location:
+              schema:
+                type: string
+              description: "/v1/charges/{click_id}"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Charge"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/Unprocessable"
+  /v1/charges/{id}:
+    parameters:
+      - $ref: "#/components/parameters/Id"
+    get:
+      tags: [charges]
+      operationId: getCharge
+      summary: Списаний клік (клік чужої кампанії — 404)
+      x-course: object
+      responses:
+        "200":
+          description: Клік
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Charge"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/operations/{op}:
+    get:
+      tags: [operations]
+      operationId: getOperation
+      summary: Стан довгої операції, доступний лише власнику
+      parameters:
+        - name: op
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Стан операції
+          headers:
+            Retry-After:
+              $ref: "#/components/headers/RetryAfter"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Operation"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+  /v1/me/notifications:
+    get:
+      tags: [notifications]
+      operationId: listNotifications
+      summary: Стрічка сповіщень після позиції (для відновлення після розриву)
+      parameters:
+        - name: after
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: Сповіщення з позиціями, що зростають
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationPage"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/me/notifications/head:
+    get:
+      tags: [notifications]
+      operationId: getNotificationsHead
+      summary: Поточна найбільша позиція стрічки
+      responses:
+        "200":
+          description: Позиція
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/NotificationHead"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/ws-tickets:
+    post:
+      tags: [notifications]
+      operationId: createWsTicket
+      summary: Одноразовий квиток для WebSocket (30 с)
+      responses:
+        "201":
+          description: Квиток
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WsTicket"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+  /v1/ws:
+    get:
+      tags: [notifications]
+      operationId: openNotificationChannel
+      summary: Канал сповіщень WebSocket через шлюз
+      description: |
+        Квиток передається в `?ticket=`, `Origin` — лише походження клієнта (CLIENT_ORIGIN).
+        Кадри сервера — об'єкти `Notification` (JSON) і `{"type": "ping"}` кожні 20 с.
+        Формат описано в asyncapi.yaml.
+      security: []
+      parameters:
+        - name: ticket
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "101":
+          description: З'єднання встановлено (WebSocket)
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: Непрозорий курсор з `next_cursor` попередньої сторінки
+      schema:
+        type: string
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 50
+        default: 20
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: Ключ ідемпотентності. Повтор із тим самим ключем і тілом повертає збережену відповідь
+      schema:
+        type: string
+        minLength: 8
+        maxLength: 128
+    IfMatch:
+      name: If-Match
+      in: header
+      required: false
+      description: "ETag кампанії. Без заголовка — 428, застаріла версія — 412"
+      schema:
+        type: string
+
+  headers:
+    RetryAfter:
+      description: Через скільки секунд повторити
+      schema:
+        type: integer
+        minimum: 0
+
+  schemas:
+    Health:
+      type: object
+      properties:
+        status:
+          type: string
+        instance:
+          type: string
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          format: uri
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+    LoginRequest:
+      type: object
+      required: [login, password]
+      properties:
+        login:
+          type: string
+          minLength: 1
+          maxLength: 100
+        password:
+          type: string
+          format: password
+          minLength: 1
+          maxLength: 200
+    LoginResponse:
+      type: object
+      required: [access_token, token_type, expires_at]
+      properties:
+        access_token:
+          type: string
+        token_type:
+          type: string
+          examples: [Bearer]
+        expires_at:
+          type: string
+          format: date-time
+    Me:
+      type: object
+      required: [id, login, role]
+      properties:
+        id:
+          type: string
+        login:
+          type: string
+        role:
+          $ref: "#/components/schemas/Role"
+        tz:
+          type: string
+    Role:
+      type: string
+      enum: [user, staff]
+    CampaignStatus:
+      type: string
+      enum: [draft, active, paused, finished, cancelled]
+    Campaign:
+      type: object
+      required: [id, user_id, title, budget_minor, spent_minor, cpc_minor, currency, status, version, created_at]
+      properties:
+        id:
+          type: string
+        user_id:
+          type: string
+        title:
+          type: string
+        budget_minor:
+          type: integer
+          description: Загальний бюджет, копійки
+        spent_minor:
+          type: integer
+          description: Уже списано, копійки (завжди не більше бюджету)
+        cpc_minor:
+          type: integer
+          description: Ціна одного кліку, копійки
+        daily_limit_minor:
+          type: [integer, "null"]
+          description: Денний ліміт витрат за датою в зоні рекламодавця (ЛР6); null — лише загальний бюджет
+        currency:
+          type: string
+          examples: [UAH]
+        status:
+          $ref: "#/components/schemas/CampaignStatus"
+        version:
+          type: integer
+        created_at:
+          type: string
+          format: date-time
+    CampaignCreate:
+      type: object
+      additionalProperties: false
+      required: [title, budget_minor, cpc_minor]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        budget_minor:
+          type: integer
+          minimum: 0
+          maximum: 100000000000
+        cpc_minor:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+        daily_limit_minor:
+          type: [integer, "null"]
+          minimum: 1
+    CampaignUpdate:
+      type: object
+      additionalProperties: false
+      description: Лише ці поля. Поля власника, стану, версії, бюджету й витрат дають 422
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        cpc_minor:
+          type: integer
+          minimum: 1
+          maximum: 1000000
+        daily_limit_minor:
+          type: [integer, "null"]
+          minimum: 1
+    CampaignPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Campaign"
+        next_cursor:
+          type: [string, "null"]
+          description: "null — це остання сторінка"
+    ChargeCreate:
+      type: object
+      required: [click_id, campaign_id]
+      properties:
+        click_id:
+          type: string
+          minLength: 1
+          maxLength: 100
+          description: Ідентифікатор кліку, спільний для Web і DPC
+        campaign_id:
+          type: string
+          minLength: 1
+          maxLength: 100
+    Charge:
+      type: object
+      required: [click_id, campaign_id, amount_minor, currency, channel, charged_at]
+      properties:
+        click_id:
+          type: string
+        campaign_id:
+          type: string
+        amount_minor:
+          type: integer
+        currency:
+          type: string
+        channel:
+          type: string
+          enum: [web, dpc]
+        charged_at:
+          type: string
+          format: date-time
+        spent_minor:
+          type: integer
+          description: Витрати кампанії після списання
+        budget_minor:
+          type: integer
+    OperationStatus:
+      type: string
+      enum: [pending, running, succeeded, failed]
+    Operation:
+      type: object
+      required: [id, kind, campaign_id, status, version]
+      properties:
+        id:
+          type: string
+        kind:
+          type: string
+          enum: [publication]
+        campaign_id:
+          type: string
+        status:
+          $ref: "#/components/schemas/OperationStatus"
+        version:
+          type: integer
+        result:
+          type: [object, "null"]
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    Notification:
+      type: object
+      required: [position, kind, payload, created_at]
+      properties:
+        position:
+          type: integer
+        kind:
+          type: string
+          description: "spend.updated, budget.exhausted, campaign.published, campaign.rejected, campaign.paused"
+        payload:
+          type: object
+        created_at:
+          type: string
+          format: date-time
+    NotificationPage:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: "#/components/schemas/Notification"
+    NotificationHead:
+      type: object
+      required: [position]
+      properties:
+        position:
+          type: integer
+    WsTicket:
+      type: object
+      required: [ticket, expires_at]
+      properties:
+        ticket:
+          type: string
+        expires_at:
+          type: string
+          format: date-time
+
+  responses:
+    BadRequest:
+      description: Некоректний запит (немає Idempotency-Key, поганий курсор, не JSON)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Unauthorized:
+      description: Потрібен вхід
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Forbidden:
+      description: Недостатньо прав
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    NotFound:
+      description: Не знайдено (або чужий об'єкт)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Conflict:
+      description: Конфлікт зі станом (бюджет вичерпано, кампанія не активна, клік уже списано, ключ ще обробляється)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    PreconditionFailed:
+      description: Версія застаріла (If-Match)
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    PreconditionRequired:
+      description: Немає If-Match
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Unprocessable:
+      description: Неправильні дані, заборонені поля або той самий ключ ідемпотентності з іншим тілом
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"
+    Unavailable:
+      description: Тимчасово недоступно
+      headers:
+        Retry-After:
+          $ref: "#/components/headers/RetryAfter"
+      content:
+        application/problem+json:
+          schema:
+            $ref: "#/components/schemas/Problem"

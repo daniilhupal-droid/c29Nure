@@ -1,0 +1,214 @@
+<!doctype html>
+<!-- Web client of C29 «Рекламні кампанії»: login, campaigns, click charge, publication, live notifications.
+     Run outside Compose:  python3 -m http.server 8081 --bind 127.0.0.1 --directory web/client
+     Open http://localhost:8081 (the API is http://localhost:8080, nginx). -->
+<html lang="uk">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>C29 Рекламні кампанії</title>
+    <style>
+        body { font: 15px/1.5 system-ui, sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; }
+        fieldset { margin-bottom: 1.2rem; border: 1px solid #ccc; }
+        input, select, button { font: inherit; }
+        table { border-collapse: collapse; width: 100%; }
+        td, th { border-bottom: 1px solid #ddd; padding: .25rem .4rem; text-align: left; font-size: 14px; }
+        pre { background: #f3f3f3; padding: .6rem; white-space: pre-wrap; max-height: 16rem; overflow: auto; }
+        .problem { color: #a00; }
+        .hidden { display: none; }
+    </style>
+</head>
+<body>
+<h1>C29 Рекламні кампанії</h1>
+
+<fieldset>
+    <legend>Вхід</legend>
+    <form id="login-form">
+        <input name="login" placeholder="логін" value="alice" autocomplete="username" required>
+        <input name="password" type="password" placeholder="пароль" value="alice-pass" autocomplete="current-password" required>
+        <button>Увійти</button>
+    </form>
+    <p id="who"></p>
+    <button id="logout" class="hidden">Вийти</button>
+</fieldset>
+
+<div id="app" class="hidden">
+    <fieldset>
+        <legend>Мої кампанії (усі сторінки списку)</legend>
+        <button id="reload">Оновити</button>
+        <table>
+            <thead><tr><th>Назва</th><th>Стан</th><th>Витрачено / бюджет, коп.</th><th>Клік, коп.</th><th>Денний ліміт</th><th>Дії</th></tr></thead>
+            <tbody id="campaigns"></tbody>
+        </table>
+    </fieldset>
+
+    <fieldset>
+        <legend>Нова кампанія</legend>
+        <form id="create-form">
+            <input name="title" placeholder="назва" required>
+            <input name="budget_minor" type="number" min="0" placeholder="бюджет, коп." required>
+            <input name="cpc_minor" type="number" min="1" placeholder="ціна кліку, коп." required>
+            <button>Створити</button>
+        </form>
+    </fieldset>
+
+    <fieldset>
+        <legend>Сповіщення наживо <span id="live-state"></span></legend>
+        <pre id="live"></pre>
+    </fieldset>
+</div>
+
+<fieldset>
+    <legend>Журнал запитів</legend>
+    <pre id="log"></pre>
+</fieldset>
+
+<script type="module">
+    import {allPages, call, loggedIn, login, logout, newKey, Problem, ResultUnknown, waitOperation} from "./api.js";
+    import {Live} from "./live.js";
+
+    const $ = (id) => document.getElementById(id);
+    let me = null;
+    let live = null;
+
+    function log(text, problem = false) {
+        const line = document.createElement("div");
+        line.textContent = `${new Date().toLocaleTimeString()}  ${text}`;
+        if (problem) line.className = "problem";
+        $("log").prepend(line);
+    }
+
+    // Problem Details: show title and detail of the server, not a generic "error"
+    function report(error) {
+        if (error instanceof Problem) {
+            log(`${error.status} ${error.body.title}${error.body.detail ? " — " + error.body.detail : ""}`, true);
+        } else if (error instanceof ResultUnknown) {
+            log(error.message, true);
+        } else {
+            log(`Немає зв'язку з сервером: ${error.message}`, true);
+        }
+    }
+
+    async function guarded(action) {
+        try { await action(); } catch (error) { report(error); }
+    }
+
+    async function showCampaigns() {
+        const items = await allPages("/v1/campaigns");
+        $("campaigns").replaceChildren(...items.map(row));
+    }
+
+    function button(text, action) {
+        const b = document.createElement("button");
+        b.textContent = text;
+        b.onclick = () => guarded(action);
+        return b;
+    }
+
+    function row(c) {
+        const tr = document.createElement("tr");
+        for (const text of [c.title, c.status, `${c.spent_minor} / ${c.budget_minor}`, c.cpc_minor, c.daily_limit_minor ?? "—"]) {
+            const td = document.createElement("td");
+            td.textContent = text;
+            tr.append(td);
+        }
+        const actions = document.createElement("td");
+        if (c.status === "active") actions.append(button("Клік", () => chargeClick(c)));
+        if (c.status === "draft") actions.append(button("Опублікувати", () => publish(c)), button("Скасувати", () => cancel(c)));
+        if (c.status === "active" && me.role === "staff") actions.append(button("Призупинити", () => pause(c)));
+        if (c.status !== "cancelled" && c.status !== "finished") actions.append(button("Змінити", () => edit(c)));
+        tr.append(actions);
+        return tr;
+    }
+
+    async function chargeClick(c) {
+        const clickId = `clk-${newKey()}`;
+        const key = newKey();                  // the same key for every retry of this click (O2.4)
+        const {status, data} = await call("POST", "/v1/charges", {body: {click_id: clickId, campaign_id: c.id}, idempotencyKey: key});
+        log(`${status} клік ${clickId}: списано ${data.amount_minor} коп., витрачено ${data.spent_minor} з ${data.budget_minor}`);
+        await showCampaigns();
+    }
+
+    async function publish(c) {
+        const {data, headers} = await call("POST", `/v1/campaigns/${c.id}/publications`, {body: {}, idempotencyKey: newKey()});
+        log(`202 публікація «${c.title}» прийнята, операція ${data.id}`);
+        const done = await waitOperation(headers.get("location"), (op) => log(`операція ${op.id}: ${op.status}`));
+        log(done.status === "succeeded" ? `«${c.title}» опубліковано` : `«${c.title}» відхилено: ${done.result?.reason}`, done.status !== "succeeded");
+        await showCampaigns();
+    }
+
+    async function cancel(c) {
+        const {data} = await call("POST", `/v1/campaigns/${c.id}/cancel`);
+        log(`кампанія «${data.title}»: ${data.status}`);
+        await showCampaigns();
+    }
+
+    async function pause(c) {
+        const {data} = await call("POST", `/v1/campaigns/${c.id}/pause`);
+        log(`кампанія «${data.title}»: ${data.status}`);
+        await showCampaigns();
+    }
+
+    async function edit(c) {
+        const {data: current, headers} = await call("GET", `/v1/campaigns/${c.id}`);
+        const title = prompt("Назва", current.title);
+        if (title === null) return;
+        const cpc = Number(prompt("Ціна кліку, коп.", current.cpc_minor));
+        const limit = prompt("Денний ліміт, коп. (порожньо — без ліміту)", current.daily_limit_minor ?? "");
+        const body = {title, cpc_minor: cpc, daily_limit_minor: limit ? Number(limit) : null};
+        // Д2.4: If-Match with the ETag we read; someone else's change in between gives 412
+        const {data} = await call("PATCH", `/v1/campaigns/${c.id}`, {body, headers: {"If-Match": headers.get("etag")}});
+        log(`кампанію змінено, версія ${data.version}`);
+        await showCampaigns();
+    }
+
+    function onNotification(n) {
+        const p = n.payload ?? {};
+        const text = {
+            "spend.updated": `витрати ${p.campaign_id}: ${p.spent_minor} з ${p.budget_minor} коп.`,
+            "budget.exhausted": `бюджет ${p.campaign_id} вичерпано`,
+            "campaign.published": `кампанію ${p.campaign_id} опубліковано`,
+            "campaign.rejected": `кампанію ${p.campaign_id} відхилено: ${p.reason}`,
+            "campaign.paused": `кампанію ${p.campaign_id} призупинено модератором`,
+        }[n.kind] ?? n.kind;                       // an unknown kind is shown, not an error
+        $("live").textContent = `#${n.position} ${text}\n` + $("live").textContent;
+    }
+
+    async function enter(user) {
+        me = user;
+        $("who").textContent = `${me.login} (${me.role})`;
+        $("logout").classList.remove("hidden");
+        $("app").classList.remove("hidden");
+        await showCampaigns();
+        live = new Live(me.id, onNotification, (state) => ($("live-state").textContent = `— ${state}`));
+        await live.start();
+    }
+
+    $("login-form").onsubmit = (event) => {
+        event.preventDefault();
+        const form = new FormData(event.target);
+        guarded(async () => enter(await login(form.get("login"), form.get("password"))));
+    };
+    $("logout").onclick = () => guarded(async () => {
+        live?.stop();
+        await logout();
+        $("app").classList.add("hidden");
+        $("logout").classList.add("hidden");
+        $("who").textContent = "Вихід виконано";
+    });
+    $("reload").onclick = () => guarded(showCampaigns);
+    $("create-form").onsubmit = (event) => {
+        event.preventDefault();
+        const form = new FormData(event.target);
+        guarded(async () => {
+            const body = {title: form.get("title"), budget_minor: Number(form.get("budget_minor")), cpc_minor: Number(form.get("cpc_minor"))};
+            const {data} = await call("POST", "/v1/campaigns", {body});
+            log(`201 створено «${data.title}» (${data.status})`);
+            await showCampaigns();
+        });
+    };
+
+    if (loggedIn()) guarded(async () => enter((await call("GET", "/v1/me")).data));
+</script>
+</body>
+</html>
