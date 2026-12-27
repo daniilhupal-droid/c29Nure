@@ -9,7 +9,7 @@ for part in web dpc; do
     --output "shared/c29_shared/${part}_models.py" \
     --output-model-type pydantic_v2.BaseModel \
     --target-python-version 3.13 \
-    --use-standard-collections --use-union-operator --field-constraints \
+    --use-standard-collections --use-union-operator --field-constraints --strict-nullable --strict-types bool \
     --use-schema-description --use-field-description \
     --disable-timestamp --custom-file-header "# Generated from $part/openapi.yaml by tools/gen-contracts.sh. Do not edit."
 done

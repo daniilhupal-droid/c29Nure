@@ -5,7 +5,7 @@ from __future__ import annotations
 from enum import IntEnum, StrEnum
 from typing import Any
 
-from pydantic import AnyUrl, AwareDatetime, BaseModel, Field
+from pydantic import AnyUrl, AwareDatetime, BaseModel, Field, StrictBool
 
 
 class Problem(BaseModel):
@@ -34,8 +34,8 @@ class Metrics(BaseModel):
 
 
 class ClickCreate(BaseModel):
-    click_id: str = Field(..., max_length=100, min_length=1)
-    campaign_id: str = Field(..., max_length=100, min_length=1)
+    click_id: str = Field(..., max_length=100, min_length=1, pattern='^[^\\x00]+$')
+    campaign_id: str = Field(..., max_length=100, min_length=1, pattern='^[^\\x00]+$')
     cost_minor: int = Field(..., ge=1, le=1000000)
 
 
@@ -67,7 +67,7 @@ class CampaignBudget(BaseModel):
     Сума всіх списань (кліки Web і DPC)
     """
     charges: int
-    invariant_ok: bool
+    invariant_ok: StrictBool
     """
     spent_minor == charged_minor і spent_minor <= budget_minor
     """
@@ -77,7 +77,7 @@ class EffectRequest(BaseModel):
     click_id: str
     campaign_id: str
     cost_minor: int
-    fraud: bool
+    fraud: StrictBool
     """
     Результат перевірки на шахрайство (повільний виклик виконавця)
     """
@@ -92,7 +92,7 @@ class EffectDecision(BaseModel):
     click_id: str
     decision: Decision
     reason: str | None = None
-    repeated: bool | None = None
+    repeated: StrictBool | None = None
     """
     true — рішення вже було збережене раніше, повторної зміни немає
     """
@@ -130,31 +130,37 @@ class Order(StrEnum):
 
 
 class ComputeRequest(BaseModel):
-    a: float = Field(..., ge=0.0)
-    b: float = Field(..., gt=0.0)
+    a: float = Field(..., ge=0.0, le=1000.0)
+    """
+    Початок проміжку, год
+    """
+    b: float = Field(..., gt=0.0, le=1000.0)
+    """
+    Кінець проміжку, год
+    """
     n: int = Field(..., ge=1, le=1000000000)
     """
     Кількість частин поділу проміжку (навантаження)
     """
     workers: Workers
-    method: Method | None = 'midpoint'
-    mode: Mode | None = 'local'
+    method: Method = 'midpoint'
+    mode: Mode = 'local'
     """
     Спільна сума: none — без синхронізації, lock — під замком, local — локальні суми
     """
-    order: Order | None = 'forward'
+    order: Order = 'forward'
     """
     Порядок сумування всередині частини
     """
-    A: float | None = Field(1000, gt=0.0)
+    A: float = Field(1000, gt=0.0, le=1000000000.0)
     """
     Початкова інтенсивність, кліків/год
     """
-    k: float | None = Field(0.3, gt=0.0)
+    k: float = Field(0.3, ge=0.0001, le=100.0)
     """
     Коефіцієнт втоми аудиторії, 1/год
     """
-    async_: bool | None = Field(False, alias='async')
+    async_: StrictBool = Field(False, alias='async')
 
 
 class ComputeResult(BaseModel):
@@ -255,18 +261,18 @@ class Coordinator(BaseModel):
 
 
 class GenerationRegistration(BaseModel):
-    owner: str
-    generation: int
+    owner: str = Field(..., min_length=1, pattern='^[^\\x00]+$')
+    generation: int = Field(..., ge=1, le=9223372036854775807)
 
 
 class PaceWrite(BaseModel):
-    campaign_id: str
-    delta: int
+    campaign_id: str = Field(..., pattern='^[^\\x00]+$')
+    delta: int = Field(..., ge=-1000000, le=1000000)
     """
     Зміна темпу показів, показів/год
     """
-    owner: str
-    generation: int
+    owner: str = Field(..., min_length=1, pattern='^[^\\x00]+$')
+    generation: int = Field(..., ge=1, le=9223372036854775807)
 
 
 class Pace(BaseModel):
@@ -281,7 +287,7 @@ class HistoryRow(BaseModel):
     impressions_per_hour: int | None = None
     owner: str | None = None
     generation: int | None = None
-    accepted: bool | None = None
+    accepted: StrictBool | None = None
     reason: str | None = None
     at: AwareDatetime | None = None
 
@@ -292,7 +298,7 @@ class History(BaseModel):
 
 
 class HistoryCheck(BaseModel):
-    ok: bool
+    ok: StrictBool
     accepted: int | None = None
     rejected: int | None = None
     stale_accepted: int | None = None
