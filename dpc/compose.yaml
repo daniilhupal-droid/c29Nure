@@ -91,7 +91,7 @@ services:
   ray-head:
     <<: *api
     command: ["ray", "start", "--head", "--port=6379", "--ray-client-server-port=10001",
-              "--dashboard-host=0.0.0.0", "--num-cpus=1", "--block"]
+              "--dashboard-host=0.0.0.0", "--num-cpus=0", "--block"]
     environment:
       <<: *api-env
       INSTANCE: ray-head
